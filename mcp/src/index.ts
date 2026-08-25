@@ -30,6 +30,7 @@
  * - `./clients/dashboard-api-client.js`
  * - `./config/app-config.js`
  * - `./core/logger.js`
+ * - `./core/orphan-watch.js`
  * - `./server.js`
  * - `./transports/http-server.js`
  * - `./transports/repl.js`
@@ -51,6 +52,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { DashboardApiClient } from "./clients/dashboard-api-client.js";
 import { loadConfig, type TransportMode } from "./config/app-config.js";
 import { Logger } from "./core/logger.js";
+import { watchForOrphanedHost, type OrphanWatch } from "./core/orphan-watch.js";
 import { buildServer } from "./server.js";
 import { startHttpServer } from "./transports/http-server.js";
 import { startRepl, toolDomain } from "./transports/repl.js";
@@ -63,17 +65,6 @@ import { printBanner, printServerInfo, printReady, printShutdown } from "./ui/ba
  * `--transport=<mode>`, then bare `--repl`/`--http`, then `env`. An
  * unrecognized `--transport=` value falls through rather than throwing.
  */
-/**
- * How often the stdio orphan watchdog checks `process.ppid`. One per-session
- * `ccam mcp stdio` process is expected (stdio is a 1:1 pipe, not a shared
- * server), but if the host (`claude`, via the `ccam` wrapper it spawns with
- * `stdio: "inherit"`) is killed hard enough that stdin never sees an `end`/
- * `close` event, this process would otherwise idle forever as a launchd
- * orphan. 30s bounds the leak window without meaningfully affecting the
- * always-on hosted case.
- */
-const ORPHAN_CHECK_INTERVAL_MS = 30_000;
-
 function resolveTransport(env: TransportMode): TransportMode {
   const cliArg = process.argv.find((a) => a.startsWith("--transport="));
   if (cliArg) {
@@ -100,8 +91,9 @@ function resolveTransport(env: TransportMode): TransportMode {
  * transport's `shutdownFn`, plus `unhandledRejection`/`uncaughtException`
  * handlers logging via {@link Logger} — the latter sets `process.exitCode = 1`
  * without exiting immediately, letting in-flight work finish. Stdio mode also
- * gets an orphan watchdog (see {@link ORPHAN_CHECK_INTERVAL_MS}) that reuses
- * the same `shutdownFn` path once `process.ppid` becomes 1.
+ * self-terminates when its host process vanishes — stdin reaching end/close,
+ * or the process being re-parented away from its startup parent — since a
+ * dead host never sends a signal in that case (see `core/orphan-watch.ts`).
  */
 async function main() {
   const config = loadConfig();
@@ -110,6 +102,8 @@ async function main() {
   const api = new DashboardApiClient(config, logger);
 
   let shutdownFn: (() => Promise<void>) | undefined;
+  let orphanWatch: OrphanWatch | undefined;
+  let signalShutdownStarted = false;
 
   // ── stdio mode (default, backward compatible) ───────────────
   if (transport === "stdio") {
@@ -131,6 +125,24 @@ async function main() {
       await stdioTransport.close?.();
       await server.close();
     };
+
+    // The SDK's StdioServerTransport only listens for stdin "data"/"error"
+    // events, so it never notices when the host (Claude Code) dies without
+    // sending SIGTERM/SIGINT first: stdin just closes silently and this
+    // process lingers as an orphan — observed spinning at high CPU
+    // indefinitely with nothing left to talk to. See core/orphan-watch.ts for
+    // the two signals watched and why re-parenting is compared against the
+    // startup ppid rather than tested against PID 1.
+    const stdioShutdown = shutdownFn;
+    orphanWatch = watchForOrphanedHost({
+      shutdown: stdioShutdown,
+      onDetect: (reason) =>
+        logger.info("Host process gone; shutting down orphaned stdio server", { reason }),
+      onShutdownError: (error) =>
+        logger.error("Error during orphan shutdown", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+    });
   }
 
   // ── HTTP mode (SSE + Streamable HTTP) ───────────────────────
@@ -161,6 +173,13 @@ async function main() {
 
   // ── Graceful shutdown ───────────────────────────────────────
   const onSignal = async (signal: string) => {
+    // Orphan shutdown already owns the teardown (and its own exit deadline);
+    // running shutdownFn a second time here would race it. The same applies to
+    // a second signal arriving while the first shutdownFn is still in flight —
+    // SIGINT then SIGTERM would otherwise close the transport and server twice.
+    if (signalShutdownStarted || orphanWatch?.hasTriggered()) return;
+    signalShutdownStarted = true;
+    orphanWatch?.stop();
     logger.info(`Received ${signal}, shutting down`);
     if (transport !== "stdio") printShutdown();
     await shutdownFn?.();
@@ -169,19 +188,6 @@ async function main() {
 
   process.on("SIGINT", () => onSignal("SIGINT"));
   process.on("SIGTERM", () => onSignal("SIGTERM"));
-
-  // ── Orphan watchdog (stdio only) ─────────────────────────────
-  // A reparented ppid of 1 means the host process is gone; stop rather than
-  // idle forever burning a process slot (and, per the leak this guards
-  // against, sometimes CPU too).
-  if (transport === "stdio") {
-    const orphanWatchdog = setInterval(() => {
-      if (process.ppid === 1) {
-        void onSignal("ORPHANED (parent process exited)");
-      }
-    }, ORPHAN_CHECK_INTERVAL_MS);
-    orphanWatchdog.unref();
-  }
 
   process.on("unhandledRejection", (reason) => {
     logger.error("Unhandled promise rejection", {
