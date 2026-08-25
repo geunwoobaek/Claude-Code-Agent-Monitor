@@ -75,3 +75,4 @@ scripts/remote-test-commands.txt
 .playwright_mcp/
 .playwright-mcp/
 __pycache__/
+.gstack/

@@ -2274,7 +2274,7 @@ describe("Watchdog API-error detection", () => {
 
       // Invalidate the cache so the watchdog actually re-reads the transcript on this tick.
       hooks.transcriptCache.invalidate(tmpTranscript);
-      hooks.watchdogCheck();
+      await hooks.watchdogCheck();
 
       const after = stmts.getSession.get(sessionId);
       assert.strictEqual(
@@ -2320,7 +2320,7 @@ describe("Watchdog API-error detection", () => {
         sessionId
       );
       hooks.transcriptCache.invalidate(tmpTranscript);
-      hooks.watchdogCheck();
+      await hooks.watchdogCheck();
 
       const after = stmts.getSession.get(sessionId);
       assert.strictEqual(
@@ -2374,7 +2374,7 @@ describe("Watchdog API-error detection", () => {
       const staleAt = new Date(Date.now() - 60_000).toISOString();
       db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(staleAt, sessionId);
       hooks.transcriptCache.invalidate(tmpTranscript);
-      hooks.watchdogCheck();
+      await hooks.watchdogCheck();
 
       assert.strictEqual(stmts.getSession.get(sessionId).status, "error");
       assert.strictEqual(
@@ -2393,7 +2393,7 @@ describe("Watchdog API-error detection", () => {
       const secondStaleAt = new Date(Date.now() - 60_000).toISOString();
       db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(secondStaleAt, sessionId);
       hooks.transcriptCache.invalidate(tmpTranscript);
-      hooks.watchdogCheck();
+      await hooks.watchdogCheck();
 
       const after = stmts.getSession.get(sessionId);
       assert.strictEqual(after.status, "error");
@@ -2465,7 +2465,7 @@ describe("Watchdog API-error detection", () => {
         sessionId
       );
       hooks.transcriptCache.invalidate(tmpTranscript);
-      hooks.watchdogCheck();
+      await hooks.watchdogCheck();
 
       assert.strictEqual(
         stmts.getSession.get(sessionId).status,
@@ -2543,7 +2543,7 @@ describe("Watchdog user-interrupt recovery", () => {
       );
       makeStale(sessionId);
       hooks.transcriptCache.invalidate(tmpTranscript);
-      hooks.watchdogCheck();
+      await hooks.watchdogCheck();
 
       const sess = stmts.getSession.get(sessionId);
       const main = getMain(sessionId);
@@ -2591,7 +2591,7 @@ describe("Watchdog user-interrupt recovery", () => {
       );
       makeStale(sessionId);
       hooks.transcriptCache.invalidate(tmpTranscript);
-      hooks.watchdogCheck();
+      await hooks.watchdogCheck();
 
       const main = getMain(sessionId);
       assert.strictEqual(main.status, "working", "resumed session must stay working");
@@ -2645,7 +2645,7 @@ describe("Watchdog user-interrupt recovery", () => {
 
       ageIdle(sessionId, tmpTranscript);
       hooks.transcriptCache.invalidate(tmpTranscript);
-      hooks.watchdogCheck();
+      await hooks.watchdogCheck();
 
       const sess = stmts.getSession.get(sessionId);
       const main = getMain(sessionId);
@@ -2690,7 +2690,7 @@ describe("Watchdog user-interrupt recovery", () => {
 
       ageIdle(sessionId, tmpTranscript);
       hooks.transcriptCache.invalidate(tmpTranscript);
-      hooks.watchdogCheck();
+      await hooks.watchdogCheck();
 
       const main = getMain(sessionId);
       assert.strictEqual(main.status, "working", "a session mid-tool must not be idle-timed-out");

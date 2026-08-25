@@ -16,7 +16,7 @@ const { scanAndImportSubagents } = require("../../scripts/import-history");
 const { evaluateEvent } = require("../lib/alerts");
 const { ingestWorkflowsForSession } = require("../lib/workflow-ingest");
 // Required as a module object (not destructured) so tests can swap
-// `liveness.probeLiveCwds` and the watchdog picks the stub up at call time.
+// `liveness.probeLiveCwdsAsync` and the watchdog picks the stub up at call time.
 const liveness = require("../lib/session-liveness");
 
 const router = Router();
@@ -1348,7 +1348,7 @@ function isErrorAtTail(result) {
   return lastErrorTs >= result.lastTurnTs; // error is the latest activity ⇒ unrecovered
 }
 
-function watchdogCheck() {
+async function watchdogCheck() {
   try {
     const os = require("os");
     const path = require("path");
@@ -1564,8 +1564,8 @@ function watchdogCheck() {
     //     sessions never flicker out on a transient mismatch. A false
     //     completion self-heals anyway: the next hook event reactivates the
     //     session via the existing needsReactivation path.
-    livenessReap();
-    livenessReap({ provider: "codex" });
+    await livenessReap();
+    await livenessReap({ provider: "codex" });
   } catch (err) {
     // Watchdog is best-effort — log but never crash the server
     console.warn("[WATCHDOG] Error during check:", err?.message || err);
@@ -1588,7 +1588,7 @@ function watchdogCheck() {
  * existing reactivation path. Watchdog ticks keep the gate, where it still
  * guards long-running steady-state work against transient probe misses.
  */
-function livenessReap({ ignoreIdleGate = false, provider = "claude" } = {}) {
+async function livenessReap({ ignoreIdleGate = false, provider = "claude" } = {}) {
   const fs = require("fs");
   const path = require("path");
   const cli = provider === "codex" ? "codex" : "claude";
@@ -1611,8 +1611,8 @@ function livenessReap({ ignoreIdleGate = false, provider = "claude" } = {}) {
     .all(provider, provider);
   if (activeSessions.length === 0) return; // nothing to check — skip the ps/lsof cost
 
-  const probe = liveness.probeLiveCwds(cli);
-  const rolloutProbe = provider === "codex" ? liveness.probeLiveCodexRollouts() : null;
+  const probe = await liveness.probeLiveCwdsAsync(cli);
+  const rolloutProbe = provider === "codex" ? await liveness.probeLiveCodexRollouts() : null;
   if (!probe.available && !rolloutProbe?.available) return;
   const now = Date.now();
   for (const sess of activeSessions) {

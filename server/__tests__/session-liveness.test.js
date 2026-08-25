@@ -38,6 +38,7 @@ const liveness = require("../lib/session-liveness");
 const hooksRouter = require("../routes/hooks");
 
 const realProbe = liveness.probeLiveCwds;
+const realProbeAsync = liveness.probeLiveCwdsAsync;
 const realRolloutProbe = liveness.probeLiveCodexRollouts;
 
 const enc = (cwd) => cwd.replace(/[^a-zA-Z0-9]/g, "-");
@@ -151,6 +152,7 @@ before(async () => {
 
 after(() => {
   liveness.probeLiveCwds = realProbe;
+  liveness.probeLiveCwdsAsync = realProbeAsync;
   liveness.probeLiveCodexRollouts = realRolloutProbe;
   if (server) server.close();
   if (db) db.close();
@@ -163,6 +165,7 @@ after(() => {
 
 beforeEach(() => {
   liveness.probeLiveCwds = realProbe;
+  liveness.probeLiveCwdsAsync = realProbeAsync;
   liveness.probeLiveCodexRollouts = realRolloutProbe;
 });
 
@@ -237,17 +240,17 @@ describe("probeLiveCwds — probe availability", () => {
 });
 
 describe("watchdog liveness reap", () => {
-  it("reaps an idle Codex session with no live codex process using the same safe guard", () => {
+  it("reaps an idle Codex session with no live codex process using the same safe guard", async () => {
     const sid = "cdead000-0000-0000-0000-000000000001";
     const cwd = "/tmp/liveness-codex-dead";
     seedCodexSession(sid, cwd);
 
     let probedBinary = null;
-    liveness.probeLiveCwds = (binary) => {
+    liveness.probeLiveCwdsAsync = (binary) => {
       probedBinary = binary;
       return { available: true, cwds: new Set() };
     };
-    hooksRouter.livenessReap({ provider: "codex" });
+    await hooksRouter.livenessReap({ provider: "codex" });
 
     assert.equal(probedBinary, "codex");
     assert.equal(stmts.getSession.get(sid).status, "completed");
@@ -270,8 +273,8 @@ describe("watchdog liveness reap", () => {
     assert.ok(stmts.getSession.get(sid).awaiting_input_since, "seeded as Waiting");
     assert.equal(stmts.getSession.get(sid).awaiting_reason, "stop", "seeded via Stop hook");
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap();
 
     const sess = stmts.getSession.get(sid);
     assert.equal(sess.status, "completed");
@@ -297,8 +300,8 @@ describe("watchdog liveness reap", () => {
     const cwd = "/tmp/liveness-alive";
     await seedSession(sid, cwd);
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set([path.resolve(cwd)]) });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set([path.resolve(cwd)]) });
+    await hooksRouter.livenessReap();
 
     assert.equal(stmts.getSession.get(sid).status, "active");
   });
@@ -313,8 +316,8 @@ describe("watchdog liveness reap", () => {
     const cwd = "D:\\Git\\ai-deck";
     await seedSession(sid, cwd);
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap();
 
     assert.equal(stmts.getSession.get(sid).status, "active");
   });
@@ -324,25 +327,25 @@ describe("watchdog liveness reap", () => {
     const cwd = "/home/claude/projects/some-repo";
     await seedSession(sid, cwd);
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap();
 
     assert.equal(stmts.getSession.get(sid).status, "completed");
   });
 
-  it("distinguishes old and live Codex rollouts that share the same cwd", () => {
+  it("distinguishes old and live Codex rollouts that share the same cwd", async () => {
     const cwd = "/tmp/liveness-shared-codex";
     const liveId = "cliv0000-0000-0000-0000-000000000011";
     const deadId = "cded0000-0000-0000-0000-000000000012";
     const livePath = seedCodexSession(liveId, cwd);
     seedCodexSession(deadId, cwd);
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set([path.resolve(cwd)]) });
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set([path.resolve(cwd)]) });
     liveness.probeLiveCodexRollouts = () => ({
       available: true,
       paths: new Set([path.resolve(livePath)]),
     });
-    hooksRouter.livenessReap({ provider: "codex" });
+    await hooksRouter.livenessReap({ provider: "codex" });
 
     assert.equal(stmts.getSession.get(liveId).status, "active");
     assert.equal(stmts.getSession.get(deadId).status, "completed");
@@ -353,8 +356,8 @@ describe("watchdog liveness reap", () => {
     const cwd = "/tmp/liveness-unavailable";
     await seedSession(sid, cwd);
 
-    liveness.probeLiveCwds = () => ({ available: false, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: false, cwds: new Set() });
+    await hooksRouter.livenessReap();
 
     assert.equal(stmts.getSession.get(sid).status, "active");
   });
@@ -364,8 +367,8 @@ describe("watchdog liveness reap", () => {
     const cwd = "/tmp/liveness-fresh";
     await seedSession(sid, cwd, { old: false }); // updated_at + mtime are NOW
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap();
 
     assert.equal(stmts.getSession.get(sid).status, "active");
   });
@@ -382,8 +385,8 @@ describe("watchdog liveness reap", () => {
     fs.utimesSync(tpath, old, old); // transcript stopped moving 10 min ago
     // updated_at stays fresh (the import just wrote the row).
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap();
 
     assert.equal(stmts.getSession.get(sid).status, "completed");
   });
@@ -397,8 +400,8 @@ describe("watchdog liveness reap", () => {
     const cwd = "/tmp/liveness-quick-quit";
     await seedSession(sid, cwd, { old: false }); // mtime + updated_at are NOW
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap({ ignoreIdleGate: true });
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap({ ignoreIdleGate: true });
 
     assert.equal(stmts.getSession.get(sid).status, "completed");
   });
@@ -408,8 +411,8 @@ describe("watchdog liveness reap", () => {
     const cwd = "/tmp/liveness-quick-live";
     await seedSession(sid, cwd, { old: false });
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set([path.resolve(cwd)]) });
-    hooksRouter.livenessReap({ ignoreIdleGate: true });
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set([path.resolve(cwd)]) });
+    await hooksRouter.livenessReap({ ignoreIdleGate: true });
 
     assert.equal(stmts.getSession.get(sid).status, "active");
   });
@@ -422,8 +425,8 @@ describe("watchdog liveness reap", () => {
     });
     backdate(sid, null);
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap();
 
     assert.equal(stmts.getSession.get(sid).status, "active");
   });
@@ -439,8 +442,8 @@ describe("watchdog liveness reap", () => {
     db.prepare("UPDATE sessions SET source = ? WHERE id = ?").run("src_remotebox", sid);
     backdate(sid, tpath);
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap();
 
     assert.equal(stmts.getSession.get(sid).status, "active", "remote session must not be reaped");
   });
@@ -452,8 +455,8 @@ describe("watchdog liveness reap", () => {
     stmts.updateSession.run(null, "error", null, null, sid);
     backdate(sid, tpath);
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap();
 
     assert.equal(stmts.getSession.get(sid).status, "error");
   });
@@ -463,8 +466,8 @@ describe("watchdog liveness reap", () => {
     const cwd = "/tmp/liveness-heal";
     const tpath = await seedSession(sid, cwd);
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.livenessReap();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.livenessReap();
     assert.equal(stmts.getSession.get(sid).status, "completed");
 
     const res = await req("POST", "/api/hooks/event", {
@@ -481,8 +484,8 @@ describe("watchdog liveness reap", () => {
     const cwd = "/tmp/liveness-watchdog";
     await seedSession(sid, cwd);
 
-    liveness.probeLiveCwds = () => ({ available: true, cwds: new Set() });
-    hooksRouter.watchdogCheck();
+    liveness.probeLiveCwdsAsync = () => ({ available: true, cwds: new Set() });
+    await hooksRouter.watchdogCheck();
 
     assert.equal(stmts.getSession.get(sid).status, "completed");
   });

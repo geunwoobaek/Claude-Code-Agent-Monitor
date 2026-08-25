@@ -39,6 +39,14 @@ npm run mcp:start:repl
 | Streamable HTTP + SSE | `ccam mcp http` | `/mcp`, `/sse`, `/messages`, `/health` on port `8819` by default |
 | REPL | `ccam mcp repl` | Direct validated tool invocation with domain filtering |
 
+stdio is a 1:1 pipe, so one `ccam mcp stdio` process per host session/window is
+expected, not a leak by itself. What is a leak: the process outliving its
+host. Since `ccam mcp` spawns the real server with `stdio: "inherit"`, a host
+that exits without cleanly closing the pipe can leave the server as a
+reparented orphan (`ppid` becomes `1`) that never receives `SIGTERM`. Stdio
+mode guards against this with a 30s watchdog (`ORPHAN_CHECK_INTERVAL_MS` in
+`mcp/src/index.ts`) that self-shuts down once `process.ppid === 1`.
+
 ## Tool Catalog
 
 ### Observability

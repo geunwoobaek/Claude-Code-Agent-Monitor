@@ -13,9 +13,7 @@
       "Bash(git ls-files*)",
       "Bash(git ls-tree*)",
       "Bash(git remote -v)",
-      "Bash(bash .claude/skills/file-headers/scripts/check-headers.sh)"
-    ],
-    "ask": [
+      "Bash(bash .claude/skills/file-headers/scripts/check-headers.sh)",
       "Bash(git add *)",
       "Bash(git commit*)",
       "Bash(git push*)",

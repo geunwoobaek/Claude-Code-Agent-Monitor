@@ -1,6 +1,6 @@
 /**
  * @file index.ts
- * @description The main entry point for the MCP application, responsible for initializing the server, loading configuration, setting up logging, and starting the appropriate transport based on configuration or command-line arguments. The application supports multiple transport modes (stdio, http, repl) and includes graceful shutdown handling. It also collects tools and registers them with the server when using HTTP or REPL transports. The main function orchestrates the startup process and ensures that any unhandled errors are logged before exiting.
+ * @description The main entry point for the MCP application, responsible for initializing the server, loading configuration, setting up logging, and starting the appropriate transport based on configuration or command-line arguments. The application supports multiple transport modes (stdio, http, repl) and includes graceful shutdown handling. In stdio mode it also runs an orphan watchdog that self-terminates if the parent host process (e.g. Claude Code) exits without cleanly closing the pipe, since a stdio-transport server has no purpose once its sole client is gone. It also collects tools and registers them with the server when using HTTP or REPL transports. The main function orchestrates the startup process and ensures that any unhandled errors are logged before exiting.
  * @author Son Nguyen <hoangson091104@gmail.com>
  */
 /* =============================================================================
@@ -63,6 +63,17 @@ import { printBanner, printServerInfo, printReady, printShutdown } from "./ui/ba
  * `--transport=<mode>`, then bare `--repl`/`--http`, then `env`. An
  * unrecognized `--transport=` value falls through rather than throwing.
  */
+/**
+ * How often the stdio orphan watchdog checks `process.ppid`. One per-session
+ * `ccam mcp stdio` process is expected (stdio is a 1:1 pipe, not a shared
+ * server), but if the host (`claude`, via the `ccam` wrapper it spawns with
+ * `stdio: "inherit"`) is killed hard enough that stdin never sees an `end`/
+ * `close` event, this process would otherwise idle forever as a launchd
+ * orphan. 30s bounds the leak window without meaningfully affecting the
+ * always-on hosted case.
+ */
+const ORPHAN_CHECK_INTERVAL_MS = 30_000;
+
 function resolveTransport(env: TransportMode): TransportMode {
   const cliArg = process.argv.find((a) => a.startsWith("--transport="));
   if (cliArg) {
@@ -88,7 +99,9 @@ function resolveTransport(env: TransportMode): TransportMode {
  * For stdio/http, installs `SIGINT`/`SIGTERM` handlers invoking the
  * transport's `shutdownFn`, plus `unhandledRejection`/`uncaughtException`
  * handlers logging via {@link Logger} — the latter sets `process.exitCode = 1`
- * without exiting immediately, letting in-flight work finish.
+ * without exiting immediately, letting in-flight work finish. Stdio mode also
+ * gets an orphan watchdog (see {@link ORPHAN_CHECK_INTERVAL_MS}) that reuses
+ * the same `shutdownFn` path once `process.ppid` becomes 1.
  */
 async function main() {
   const config = loadConfig();
@@ -156,6 +169,19 @@ async function main() {
 
   process.on("SIGINT", () => onSignal("SIGINT"));
   process.on("SIGTERM", () => onSignal("SIGTERM"));
+
+  // ── Orphan watchdog (stdio only) ─────────────────────────────
+  // A reparented ppid of 1 means the host process is gone; stop rather than
+  // idle forever burning a process slot (and, per the leak this guards
+  // against, sometimes CPU too).
+  if (transport === "stdio") {
+    const orphanWatchdog = setInterval(() => {
+      if (process.ppid === 1) {
+        void onSignal("ORPHANED (parent process exited)");
+      }
+    }, ORPHAN_CHECK_INTERVAL_MS);
+    orphanWatchdog.unref();
+  }
 
   process.on("unhandledRejection", (reason) => {
     logger.error("Unhandled promise rejection", {

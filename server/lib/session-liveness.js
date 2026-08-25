@@ -10,13 +10,27 @@
  * are invisible, so an empty process list would be a lie), missing `ps` /
  * `lsof` binaries, and the DASHBOARD_LIVENESS_PROBE=0 escape hatch for
  * setups where hooks arrive from another machine.
+ *
+ * Two flavors of the cwd probe exist. `probeLiveCwds` shells out with
+ * `execFileSync` and is for one-shot callers (the CLI's offline display
+ * correction) where blocking the process briefly is harmless. `probeLiveCwdsAsync`
+ * runs the same `ps`/`lsof` calls via non-blocking `execFile` and is what the
+ * always-on dashboard server's watchdog must use instead: with many `claude`/
+ * `codex` processes on the box, `lsof` can take several seconds, and a sync
+ * call of that length freezes Node's single event loop thread — every
+ * concurrent API request (e.g. `/api/events`, `/api/sessions`) stalls until
+ * it returns. `probeLiveCodexRollouts` is async-only since its only callers
+ * are the server watchdog and Codex sweep, both already inside async functions.
  * @author Son Nguyen <hoangson091104@gmail.com>
  */
 
-const { execFileSync } = require("node:child_process");
+const { execFileSync, execFile } = require("node:child_process");
+const { promisify } = require("node:util");
 const fs = require("node:fs");
 const path = require("node:path");
 const { isInsideContainer } = require("../../scripts/install-hooks");
+
+const execFileAsync = promisify(execFile);
 
 const UNAVAILABLE = () => ({ available: false, cwds: new Set() });
 
@@ -118,24 +132,97 @@ function probeLiveCwds(binary = "claude") {
 }
 
 /**
+ * Non-blocking twin of {@link probeLiveCwds} for the always-on server
+ * watchdog — see the file header for why this must not use `execFileSync`.
+ * Same fail-safe contract and return shape, just `await`ed instead of
+ * freezing the event loop for the ps/lsof round trip.
+ *
+ * @returns {Promise<{ available: boolean, cwds: Set<string> }>}
+ */
+async function probeLiveCwdsAsync(binary = "claude") {
+  if (probeDisabledByEnv()) return UNAVAILABLE();
+  if (process.platform === "win32") return UNAVAILABLE();
+  if (isInsideContainer()) return UNAVAILABLE();
+
+  let psOut;
+  try {
+    const { stdout } = await execFileAsync("ps", ["-Ao", "pid=,args="], {
+      encoding: "utf8",
+      timeout: 5_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    psOut = stdout;
+  } catch {
+    return UNAVAILABLE();
+  }
+
+  const pids = [];
+  for (const line of psOut.split("\n")) {
+    const m = line.match(/^\s*(\d+)\s+(.*)$/);
+    if (m && isAgentCommand(m[2], binary)) pids.push(m[1]);
+  }
+  const cwds = new Set();
+  if (pids.length === 0) return { available: true, cwds };
+
+  if (process.platform === "linux") {
+    // /proc is authoritative and needs no external binary.
+    for (const pid of pids) {
+      try {
+        cwds.add(path.resolve(fs.readlinkSync(`/proc/${pid}/cwd`)));
+      } catch {
+        /* process exited between ps and readlink — skip */
+      }
+    }
+    return { available: true, cwds };
+  }
+
+  // macOS (and other BSD-likes): resolve each pid's cwd via lsof. `-Fn`
+  // machine format emits `p<pid>` / `f cwd` / `n<path>` records.
+  let lsofOut;
+  try {
+    const { stdout } = await execFileAsync(
+      "lsof",
+      ["-a", "-p", pids.join(","), "-d", "cwd", "-Fn"],
+      {
+        encoding: "utf8",
+        timeout: 10_000,
+        maxBuffer: 16 * 1024 * 1024,
+      }
+    );
+    lsofOut = stdout;
+  } catch (err) {
+    // lsof exits non-zero when SOME of the pids vanished between ps and
+    // lsof but still prints records for the rest — keep that partial
+    // output. No stdout at all (binary missing, hard failure) → no answer.
+    lsofOut = err && typeof err.stdout === "string" && err.stdout ? err.stdout : null;
+    if (lsofOut === null) return UNAVAILABLE();
+  }
+  for (const line of lsofOut.split("\n")) {
+    if (line.startsWith("n") && line.length > 1) cwds.add(path.resolve(line.slice(1)));
+  }
+  return { available: true, cwds };
+}
+
+/**
  * Enumerate the exact rollout JSONL files held open by live Codex processes.
  * This is stronger than cwd matching: multiple historical and live Codex
  * sessions commonly share one repository, while each live native process keeps
  * only its own rollout open. Unavailable means callers must fall back to the
  * conservative cwd probe and must not infer that any session is dead.
  */
-function probeLiveCodexRollouts() {
+async function probeLiveCodexRollouts() {
   if (probeDisabledByEnv() || process.platform === "win32" || isInsideContainer()) {
     return { available: false, paths: new Set() };
   }
 
   let psOut;
   try {
-    psOut = execFileSync("ps", ["-Ao", "pid=,args="], {
+    const { stdout } = await execFileAsync("ps", ["-Ao", "pid=,args="], {
       encoding: "utf8",
       timeout: 5_000,
       maxBuffer: 16 * 1024 * 1024,
     });
+    psOut = stdout;
   } catch {
     return { available: false, paths: new Set() };
   }
@@ -174,11 +261,12 @@ function probeLiveCodexRollouts() {
 
   let lsofOut;
   try {
-    lsofOut = execFileSync("lsof", ["-a", "-p", pids.join(","), "-Fn"], {
+    const { stdout } = await execFileAsync("lsof", ["-a", "-p", pids.join(","), "-Fn"], {
       encoding: "utf8",
       timeout: 10_000,
       maxBuffer: 32 * 1024 * 1024,
     });
+    lsofOut = stdout;
   } catch (err) {
     lsofOut = err && typeof err.stdout === "string" && err.stdout ? err.stdout : null;
     if (lsofOut === null) return { available: false, paths: new Set() };
@@ -191,6 +279,7 @@ function probeLiveCodexRollouts() {
 
 module.exports = {
   probeLiveCwds,
+  probeLiveCwdsAsync,
   probeLiveCodexRollouts,
   isAgentCommand,
   isClaudeCommand,

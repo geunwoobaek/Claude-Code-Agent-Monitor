@@ -347,11 +347,11 @@ function startBackgroundServices() {
   // exists to protect long-running steady-state work on watchdog ticks, and
   // there is no in-flight work at boot).
   {
-    const bootReap = (label) => {
+    const bootReap = async (label) => {
       try {
         const { livenessReap } = require("./routes/hooks");
-        livenessReap({ ignoreIdleGate: true });
-        livenessReap({ ignoreIdleGate: true, provider: "codex" });
+        await livenessReap({ ignoreIdleGate: true });
+        await livenessReap({ ignoreIdleGate: true, provider: "codex" });
       } catch (err) {
         console.warn(`${label} liveness reap failed:`, err?.message || err);
       }
@@ -610,7 +610,7 @@ function startCodexSessionSync(broadcast) {
       // as soon as Codex creates the directory instead of polling forever.
       watchSessionsDir();
       watchCodexHome();
-      const rolloutProbe = liveness.probeLiveCodexRollouts();
+      const rolloutProbe = await liveness.probeLiveCodexRollouts();
       const liveTranscripts = rolloutProbe.available ? rolloutProbe.paths : null;
       // Hooks are the lowest-latency signal, but Codex may delay a new hook
       // until the user approves it. Its local thread row is written at CLI
